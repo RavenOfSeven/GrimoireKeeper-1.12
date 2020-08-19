@@ -1,10 +1,23 @@
 local _, class = UnitClass('player')
 if class ~= 'WARLOCK' then return end
 
-local GrimoireKeeper = CreateFrame('Frame')
+local _G = getfenv()
+local gsub = string.gsub
+local find = string.find
+local pairs = pairs
+local tonumber = tonumber
+local SPELLS_PER_PAGE = _G.SPELLS_PER_PAGE
+local MERCHANT_ITEMS_PER_PAGE = _G.MERCHANT_ITEMS_PER_PAGE
+local CreateFrame = _G.CreateFrame
+local HasPetUI = _G.HasPetUI
+local GetSpellName = _G.GetSpellName
+local GetSpellTexture = _G.GetSpellTexture
+local GetMerchantNumItems = _G.GetMerchantNumItems
+local GetMerchantItemLink = _G.GetMerchantItemLink
+local GetMerchantItemInfo = _G.GetMerchantItemInfo
+
 local DemonSpellTable = {} -- table of learned demon spells
 local GrimoireDB = {} -- table of learned grimoires
-local demonType, isDemonVendor
 local GrimoireTable = {
   -- [spell texture] = {grimoire id by ranks}
   ['Imp'] = {
@@ -33,53 +46,73 @@ local GrimoireTable = {
   }
 }
 
-GrimoireKeeper:RegisterEvent('MERCHANT_SHOW')
-GrimoireKeeper:RegisterEvent('PET_BAR_UPDATE')
+local GrimoireKeeper = CreateFrame('Frame')
 GrimoireKeeper:SetScript('OnEvent', function()
-  if event == 'MERCHANT_SHOW' then
-    isDemonVendor = nil
-    local _, texture = GetMerchantItemInfo(1)
-    if texture == 'Interface\\Icons\\INV_Misc_Book_06' then isDemonVendor = true end
-    if not (isDemonVendor or HasPetUI()) then return end
-  end
-  -- The code below works for all registered events.
-  demonType = this:GetDemonFamily()
-  if not demonType then return end
-
-  this:UpdateGrimoireData()
-  MerchantFrame_UpdateMerchantInfo()
+  if not this[event] then return end
+  this[event](this)
 end)
 
+GrimoireKeeper:RegisterEvent('MERCHANT_SHOW')
+GrimoireKeeper:RegisterEvent('MERCHANT_CLOSED')
+GrimoireKeeper:RegisterEvent('PET_BAR_UPDATE')
+GrimoireKeeper.hooks = {}
+
+function GrimoireKeeper:MERCHANT_SHOW()
+  if MerchantItem1ItemButton:GetRegions():GetTexture() == 'Interface\\Icons\\INV_Misc_Book_06' then
+    self.isDemonVendor = true
+  end
+  if not self.isDemonVendor or not self.demonType or not HasPetUI() then return end
+
+  self:ScanDemonSpells()
+  self:UpdateGrimoireData()
+  MerchantFrame_UpdateMerchantInfo()
+end
+
+function GrimoireKeeper:MERCHANT_CLOSED()
+  self.isDemonVendor = nil
+end
+
+function GrimoireKeeper:PET_BAR_UPDATE()
+  self.demonType = self:GetDemonFamily()
+
+  if MerchantFrame:IsShown() and self.isDemonVendor then
+    self:ScanDemonSpells()
+    self:UpdateGrimoireData()
+    MerchantFrame_UpdateMerchantInfo()
+  end
+end
+
 function GrimoireKeeper:isValidGrimoire(itemID)
-  for _, GrimoireIDs in pairs(GrimoireTable[demonType]) do
+  for _, GrimoireIDs in pairs(GrimoireTable[self.demonType]) do
     for _, GrimoireID in pairs(GrimoireIDs) do
       if itemID == GrimoireID then return true end
     end
   end
-  return
 end
 
 function GrimoireKeeper:GetDemonFamily()
-  self:ScanDemonSpells()
-  
-  for demonFamily, textures in pairs(GrimoireTable) do
-    for texture in pairs(textures) do
-      if DemonSpellTable[texture] then return demonFamily end
+  for spellIndex = 1, SPELLS_PER_PAGE do
+    local spellTexture = GetSpellTexture(spellIndex, BOOKTYPE_PET)
+    if not spellTexture then return end
+
+    spellTexture = gsub(spellTexture, 'Interface\\Icons\\', '')
+    for demonFamily, textures in pairs(GrimoireTable) do
+      if textures[spellTexture] then
+        return demonFamily
+      end
     end
   end
-  return
 end
 
 function GrimoireKeeper:ScanDemonSpells()
   DemonSpellTable = {}
-  local spellTexture, rank
   for spellIndex = 1, SPELLS_PER_PAGE do
-    spellTexture = GetSpellTexture(spellIndex, BOOKTYPE_PET)    
-    if not spellTexture then break end
-    
-    spellTexture = string.gsub(spellTexture, 'Interface\\Icons\\', '')
-    _, rank = GetSpellName(spellIndex, BOOKTYPE_PET)
-    _, _, rank = string.find(rank, '(%d)')
+    local spellTexture = GetSpellTexture(spellIndex, BOOKTYPE_PET)
+    if not spellTexture then return end
+
+    spellTexture = gsub(spellTexture, 'Interface\\Icons\\', '')
+    local _, rank = GetSpellName(spellIndex, BOOKTYPE_PET)
+    _, _, rank = find(rank, '(%d)')
     if not rank then rank = 1 end
     DemonSpellTable[spellTexture] = tonumber(rank)
   end
@@ -87,10 +120,9 @@ end
 
 function GrimoireKeeper:UpdateGrimoireData()
   GrimoireDB = {}
-  local GrimoireID
   for spellTexture, spellRank in pairs(DemonSpellTable) do
     for i=1, spellRank do
-      GrimoireID = GrimoireTable[demonType][spellTexture][i]
+      local GrimoireID = GrimoireTable[self.demonType][spellTexture][i]
       if GrimoireID then
         GrimoireDB[GrimoireID] = true
       end
@@ -98,33 +130,31 @@ function GrimoireKeeper:UpdateGrimoireData()
   end
 end
 
-local oldMerchantFrame_UpdateMerchantInfo = MerchantFrame_UpdateMerchantInfo
+GrimoireKeeper.hooks.MerchantFrame_UpdateMerchantInfo = MerchantFrame_UpdateMerchantInfo
 function MerchantFrame_UpdateMerchantInfo()
-  oldMerchantFrame_UpdateMerchantInfo()
-  if not (HasPetUI() and demonType and isDemonVendor) then return end
-  
-  local index, itemButton, merchantButton, isUsable, link, itemID
-  local ir, ig, ib -- color for itemButton
-  local mr, mg, mb -- color for merchantButton
+  GrimoireKeeper.hooks.MerchantFrame_UpdateMerchantInfo()
+  if not GrimoireKeeper.isDemonVendor or not GrimoireKeeper.demonType or not HasPetUI() then return end
   for i=1, MERCHANT_ITEMS_PER_PAGE do
-    index = (MerchantFrame.page - 1) * MERCHANT_ITEMS_PER_PAGE + i
-    itemButton = getglobal('MerchantItem'..i..'ItemButton')
-    merchantButton = getglobal('MerchantItem'..i)
-    itemButton:SetScript("OnClick", function() MerchantItemButton_OnClick(this) end) -- return the possibility of buying the items (when changing the page MerchantFrame)
+    local index = (MerchantFrame.page - 1) * MERCHANT_ITEMS_PER_PAGE + i
+    local itemButton = _G['MerchantItem'..i..'ItemButton']
+    local merchantButton = _G['MerchantItem'..i]
+    itemButton:SetScript("OnClick", MerchantItemButton_OnClick) -- return the possibility of buying the items (when updating MerchantFrame)
     if index > GetMerchantNumItems() then return end
-    _, _, _, _, _, isUsable = GetMerchantItemInfo(index)
-    link = GetMerchantItemLink(index)
+    local _, _, _, _, _, isUsable = GetMerchantItemInfo(index)
+    local link = GetMerchantItemLink(index)
     if not link then return end
-    _, _, itemID = string.find(link, 'item:(%d+):')
-    
+    local _, _, itemID = find(link, 'item:(%d+):')
+
+    local ir, ig, ib -- color for itemButton
+    local mr, mg, mb -- color for merchantButton
     if not GrimoireKeeper:isValidGrimoire(itemID) then -- if grimoire is not suitable for the current demon
       mr, mg, mb, ir, ig, ib = .5, 0, 0 -- red color
-      itemButton:SetScript("OnClick", function() end) -- disabling item buying
+      itemButton:SetScript("OnClick", nil) -- disabling item buying
     elseif not isUsable then -- if the level is small
       mr, mg, mb, ir, ig, ib = .5, .5, 0 -- yellow color
     elseif GrimoireDB[itemID] then -- if grimoire is known
       mr, mg, mb, ir, ig, ib = 0, .5, .5 -- green color
-      itemButton:SetScript("OnClick", function() end) -- disabling item buying
+      itemButton:SetScript("OnClick", nil) -- disabling item buying
     else -- available for buying
       mr, mg, mb, ir, ig, ib = .5, .5, .5, 1, 1, 1 -- white color
     end
